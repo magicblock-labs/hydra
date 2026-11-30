@@ -142,26 +142,40 @@ Examples:
 
 ## Creating a Crank
 
+For new cranks, derive the address with the payer's public key. The older
+`ix::find_crank_pda(seed)` helper derives an unscoped address; keep using that
+address to look up cranks created with the legacy helper.
+
+Fetch `current_slot` from the target ledger before building the instruction.
+Use it as the first due slot for immediate execution, or choose a future slot
+to delay the first run. `start_slot` is absolute: zero is not shorthand for
+“now” and can make even a fully funded crank immediately eligible for stale
+cleanup. Set a cancellation authority so you can cancel the crank and keep any
+cleanup refund bound to that authority.
+
 ```rust
 use hydra_api::instruction::{base as ix, CreateArgs, ScheduledIx};
+use hydra_api::state::find_base_crank_pda;
+use solana_pubkey::Pubkey;
 
 let seed = [0x42u8; 32];
-let (crank, _bump) = ix::find_crank_pda(&payer_pubkey, &seed);
+let (crank_addr, _bump) = find_base_crank_pda(&payer_pubkey.to_bytes(), &seed);
+let crank = Pubkey::new_from_array(crank_addr.to_bytes());
 
 let create = ix::create(
     payer_pubkey,
     crank,
     &CreateArgs {
         seed,
-        authority: [0u8; 32],
-        start_slot: 0,
+        authority: payer_pubkey.to_bytes(),
+        start_slot: current_slot,
         interval_slots: 400,
         remaining: 0,
         priority_tip: 2_500,
         cu_limit: 0, // 0 = cranker omits SetComputeUnitLimit; cap 1_400_000
         // One or more scheduled ixs, run top-level in order after `Trigger`.
         scheduled: &[ScheduledIx {
-            program_id: memo::ID,
+            program_id: memo::ID.to_bytes(),
             metas: &[],
             data: b"tick",
         }],
@@ -451,16 +465,21 @@ program; `hydra-api` re-exports both under its `ephemeral` feature as
 `client`-feature builder fills them in. `sponsor` must
 be an account delegated to the ER (it pays the rent and sets `authority_signer`).
 
-Build an ephemeral `Create` with the same `CreateArgs` as base `create`:
+Build an ephemeral `Create` with the same `CreateArgs` as base `create`, using
+the sponsor's public key to derive the crank address. Fetch `rollup_slot`
+from the rollup RPC, not the base-chain RPC:
 
 ```rust
-use hydra_api::instruction::{ephemeral as ix, CreateArgs, ScheduledIx};
+use hydra_api::instruction::{ephemeral as ix, CreateArgs};
+use hydra_api::state::find_ephemeral_base_crank_pda;
+use solana_pubkey::Pubkey;
 
-let (crank, _bump) = ix::find_crank_pda(&seed);
+let (crank_addr, _bump) = find_ephemeral_base_crank_pda(&sponsor_pubkey.to_bytes(), &seed);
+let crank = Pubkey::new_from_array(crank_addr.to_bytes());
 let create = ix::create(
     sponsor_pubkey,
     crank,
-    &CreateArgs { seed, authority, start_slot: 0, interval_slots: 50,
+    &CreateArgs { seed, authority, start_slot: rollup_slot, interval_slots: 50,
                   remaining: 0, priority_tip: 0, cu_limit: 0, scheduled },
 );
 ```

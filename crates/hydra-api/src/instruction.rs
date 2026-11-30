@@ -225,7 +225,10 @@ mod client {
         /// This module's program ID.
         pub const PROGRAM_ID: Pubkey = super::BASE_PROGRAM_ID;
 
-        /// Derive `(crank_pda, bump)` under the base program.
+        /// Derive the legacy unscoped crank PDA and bump under the base program.
+        ///
+        /// For new cranks, use [`crate::state::find_base_crank_pda`] to bind the
+        /// address to the payer.
         pub fn find_crank_pda(seed: &[u8; 32]) -> (Pubkey, u8) {
             Pubkey::find_program_address(&[crate::consts::CRANK_SEED_PREFIX, seed], &PROGRAM_ID)
         }
@@ -303,7 +306,10 @@ mod client {
         /// This module's program ID.
         pub const PROGRAM_ID: Pubkey = super::EPHEMERAL_PROGRAM_ID;
 
-        /// Derive `(crank_pda, bump)` under the ephemeral program.
+        /// Derive the legacy unscoped crank PDA and bump under the ephemeral program.
+        ///
+        /// For new cranks, use [`crate::state::find_ephemeral_base_crank_pda`]
+        /// to bind the address to the sponsor.
         pub fn find_crank_pda(seed: &[u8; 32]) -> (Pubkey, u8) {
             Pubkey::find_program_address(&[crate::consts::CRANK_SEED_PREFIX, seed], &PROGRAM_ID)
         }
