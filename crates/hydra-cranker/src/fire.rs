@@ -10,8 +10,9 @@ use solana_commitment_config::CommitmentLevel;
 use solana_instruction::Instruction;
 use solana_keypair::Keypair;
 use solana_message::Message;
-use solana_pubkey::{pubkey, Pubkey};
+use solana_pubkey::Pubkey;
 use solana_rpc_client_api::config::RpcSendTransactionConfig;
+use solana_sdk_ids::compute_budget;
 use solana_signature::Signature;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
@@ -34,15 +35,13 @@ fn skip_preflight_confirm_timeout() -> Duration {
     crate::mode::slot_duration().saturating_mul(SKIP_PREFLIGHT_CONFIRM_SLOTS)
 }
 
-const COMPUTE_BUDGET_ID: Pubkey = pubkey!("ComputeBudget111111111111111111111111111111");
-
 /// `SetComputeUnitPrice(u64)` — discriminator 3, then price LE.
 fn set_compute_unit_price(micro_lamports_per_cu: u64) -> Instruction {
     let mut data = Vec::with_capacity(9);
     data.push(3);
     data.extend_from_slice(&micro_lamports_per_cu.to_le_bytes());
     Instruction {
-        program_id: COMPUTE_BUDGET_ID,
+        program_id: compute_budget::ID,
         accounts: Vec::new(),
         data,
     }
@@ -54,10 +53,28 @@ fn set_compute_unit_limit(units: u32) -> Instruction {
     data.push(2);
     data.extend_from_slice(&units.to_le_bytes());
     Instruction {
-        program_id: COMPUTE_BUDGET_ID,
+        program_id: compute_budget::ID,
         accounts: Vec::new(),
         data,
     }
+}
+
+fn trigger_instructions(
+    trigger: Instruction,
+    scheduled: Vec<Instruction>,
+    cu_limit: u32,
+    priority_fee_micro_lamports: u64,
+) -> Vec<Instruction> {
+    let mut ixs: Vec<Instruction> = Vec::with_capacity(3 + scheduled.len());
+    if cu_limit > 0 {
+        ixs.push(set_compute_unit_limit(cu_limit));
+    }
+    if priority_fee_micro_lamports > 0 {
+        ixs.push(set_compute_unit_price(priority_fee_micro_lamports));
+    }
+    ixs.push(trigger);
+    ixs.extend(scheduled);
+    ixs
 }
 
 pub fn fire_trigger(
@@ -82,18 +99,12 @@ pub fn fire_trigger(
             .inc();
         anyhow::Error::new(e).context("latest_blockhash")
     })?;
-    // `verify_followup` requires the scheduled ixs at `current_ix_index + 1 ..`,
-    // contiguous and in order, so they must sit immediately after `Trigger`;
-    // ComputeBudget ixs go before.
-    let mut ixs: Vec<Instruction> = Vec::with_capacity(3 + scheduled.len());
-    if entry.cu_limit > 0 {
-        ixs.push(set_compute_unit_limit(entry.cu_limit));
-    }
-    if priority_fee_micro_lamports > 0 {
-        ixs.push(set_compute_unit_price(priority_fee_micro_lamports));
-    }
-    ixs.push(trigger);
-    ixs.extend(scheduled);
+    let ixs = trigger_instructions(
+        trigger,
+        scheduled,
+        entry.cu_limit,
+        priority_fee_micro_lamports,
+    );
     let msg = Message::new_with_blockhash(&ixs, Some(&cranker.pubkey()), &blockhash);
     let tx = Transaction::new(&[cranker], msg, blockhash);
     // Preflight catches reverts before the leader charges fees, but also
@@ -220,4 +231,29 @@ pub fn fire_close(
             .inc();
         anyhow::Error::new(e).context("send_transaction")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cranker_emits_only_compute_settings_trigger_and_schedule() {
+        let trigger = ix::base::trigger(Pubkey::new_unique(), Pubkey::new_unique());
+        let scheduled = Instruction {
+            program_id: Pubkey::new_unique(),
+            accounts: vec![],
+            data: vec![42],
+        };
+        let actual = trigger_instructions(trigger.clone(), vec![scheduled.clone()], 321_000, 100);
+        assert_eq!(
+            actual,
+            [
+                set_compute_unit_limit(321_000),
+                set_compute_unit_price(100),
+                trigger,
+                scheduled,
+            ]
+        );
+    }
 }

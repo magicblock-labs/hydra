@@ -25,6 +25,7 @@ license = "MIT"
 repository = "https://github.com/magicblock-labs/hydra"
 
 [workspace.dependencies]
+solana-sdk-ids = "3"
 pinocchio = { version = "0.11", features = ["cpi"] }
 pinocchio-system = "0.6"
 pinocchio-log = "0.5"

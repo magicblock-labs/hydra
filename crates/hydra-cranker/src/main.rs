@@ -108,7 +108,7 @@ struct Cli {
     /// Optional `x-token` header for the gRPC endpoint.
     #[arg(long, env = "HYDRA_CRANKER_GRPC_X_TOKEN")]
     grpc_x_token: Option<String>,
-    /// Priority fee, in micro-lamports per compute unit, attached to every
+    /// Priority fee, in micro-lamports per compute unit, attached to each close or
     /// trigger tx via `ComputeBudget::SetComputeUnitPrice`. `0` (default)
     /// omits the ix entirely — no cost, no tx-size overhead. Typical values
     /// under contention: 1_000 – 100_000.

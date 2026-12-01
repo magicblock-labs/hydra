@@ -6,6 +6,9 @@
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
+use pinocchio::sysvars::instructions::Instructions;
+use solana_sdk_ids::compute_budget;
+
 use crate::{
     consts::{
         self, MAX_ACCOUNTS, MAX_COMPUTE_UNIT_LIMIT, MAX_DATA_LEN, MAX_INSTRUCTIONS,
@@ -99,7 +102,7 @@ pub fn parse_create_header(data: &[u8]) -> Result<CreateHeader, ProgramError> {
         priority_tip: read_u64_le(data, 88),
         cu_limit: read_u32_le(data, 96),
     };
-    // `0` opts out of `SetComputeUnitLimit`; non-zero must fit the per-tx ceiling.
+    // Nonzero limits must fit the per-transaction ceiling.
     if header.cu_limit > MAX_COMPUTE_UNIT_LIMIT {
         return Err(HydraError::InvalidSchedule.into());
     }
@@ -312,8 +315,7 @@ pub fn parse_ix_header(data: &[u8], cursor: usize) -> Result<(usize, usize, usiz
     Ok((num_accounts, data_len, next))
 }
 
-/// Parse the instructions sysvar, locate the region for
-/// `current_ix_index + 1`, and byte-compare it against the crank's stored tail.
+/// Verify the compute-budget prefix and the exact schedule following Trigger.
 ///
 /// Shared with the ephemeral-rollup `TriggerEphemeral` handler — the
 /// follow-up binding is identical on both ledgers.
@@ -329,49 +331,71 @@ pub fn verify_followup(
     let sv: &[u8] = unsafe { sysvar.borrow_unchecked() };
     let cr: &[u8] = unsafe { crank.borrow_unchecked() };
 
-    let sv_len = sv.len();
-    if sv_len < 4 {
-        return Err(ProgramError::InvalidAccountData);
-    }
+    // Both handlers verify the sysvar address before calling here.
+    let instructions = unsafe { Instructions::new_unchecked(sv) };
+    let trigger_index = usize::from(instructions.load_current_index());
+    let cu_limit = unsafe { load_crank(cr)? }.cu_limit();
+    verify_compute_budget_prefix(&instructions, trigger_index, cu_limit)?;
 
-    // [len-2..len] = current_ix_index (u16 LE)
-    let current = unsafe { read_u16(sv.as_ptr().add(sv_len - 2)) } as usize;
-    let target = current
-        .checked_add(1)
-        .ok_or(HydraError::MissingFollowupInstruction)?;
-
-    // [0..2] = num_instructions (u16 LE)
-    let num_ix = unsafe { read_u16(sv.as_ptr()) } as usize;
-    if target >= num_ix {
+    let first_followup = trigger_index + 1;
+    if first_followup >= instructions.num_instructions() {
         return Err(HydraError::MissingFollowupInstruction.into());
     }
 
-    // [2 + 2*target..+2] = offset of instruction `target`'s region.
-    let off_pos = 2 + 2 * target;
-    if off_pos + 2 > sv_len {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    let region_start = unsafe { read_u16(sv.as_ptr().add(off_pos)) } as usize;
-    let region_end = region_start
-        .checked_add(region_len)
-        .ok_or(HydraError::MismatchedFollowupIx)?;
-    if region_end > sv_len.saturating_sub(2) {
-        return Err(HydraError::MismatchedFollowupIx.into());
-    }
-
-    let tail_end = CRANK_HEADER_SIZE
-        .checked_add(region_len)
+    // The sysvar starts with a u16 count followed by a u16 offset per instruction.
+    // Its last two bytes hold the current index, outside the instruction data.
+    let offset_entry = 2 + 2 * first_followup;
+    let start = usize::from(unsafe { read_u16(sv.as_ptr().add(offset_entry)) });
+    let actual = &sv[start..sv.len() - 2];
+    let scheduled = cr
+        .get(CRANK_HEADER_SIZE..CRANK_HEADER_SIZE + region_len)
         .ok_or(ProgramError::InvalidAccountData)?;
-    if tail_end > cr.len() {
-        return Err(ProgramError::InvalidAccountData);
-    }
-    let tail = &cr[CRANK_HEADER_SIZE..tail_end];
-    let sv_region = &sv[region_start..region_end];
-
-    if sv_region != tail {
+    if actual != scheduled {
         return Err(HydraError::MismatchedFollowupIx.into());
     }
     Ok(())
+}
+
+fn verify_compute_budget_prefix(
+    instructions: &Instructions<&[u8]>,
+    trigger_index: usize,
+    cu_limit: u32,
+) -> ProgramResult {
+    let mut next = 0;
+    if cu_limit != 0 {
+        let ix = budget_instruction(instructions, next, trigger_index)?;
+        if !matches!(ix.get_instruction_data(), [2, value @ ..] if value == cu_limit.to_le_bytes())
+        {
+            return Err(HydraError::MismatchedFollowupIx.into());
+        }
+        next += 1;
+    }
+    if next < trigger_index {
+        let ix = budget_instruction(instructions, next, trigger_index)?;
+        if !matches!(ix.get_instruction_data(), [3, price @ ..] if price.len() == 8) {
+            return Err(HydraError::MismatchedFollowupIx.into());
+        }
+        next += 1;
+    }
+    if next != trigger_index {
+        return Err(HydraError::MismatchedFollowupIx.into());
+    }
+    Ok(())
+}
+
+fn budget_instruction<'a>(
+    instructions: &'a Instructions<&[u8]>,
+    index: usize,
+    trigger_index: usize,
+) -> Result<pinocchio::sysvars::instructions::IntrospectedInstruction<'a>, ProgramError> {
+    if index >= trigger_index {
+        return Err(HydraError::MismatchedFollowupIx.into());
+    }
+    let ix = instructions.load_instruction_at(index)?;
+    if ix.get_program_id() != &compute_budget::ID || ix.num_account_metas() != 0 {
+        return Err(HydraError::MismatchedFollowupIx.into());
+    }
+    Ok(ix)
 }
 
 #[inline(always)]

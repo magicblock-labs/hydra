@@ -35,6 +35,7 @@ program = ["pinocchio/cpi", "dep:solana-define-syscall"]
 ephemeral = []
 
 [dependencies]
+solana-sdk-ids = { workspace = true }
 pinocchio = { workspace = true }
 solana-address = { workspace = true }
 solana-define-syscall = { workspace = true, optional = true }
