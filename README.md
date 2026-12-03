@@ -16,10 +16,11 @@
 Hydra stores one or more scheduled instructions in a crank PDA and lets anyone
 trigger them when the schedule is due.
 
-Each trigger transaction places the scheduled instructions immediately after
-`Trigger`:
+A trigger transaction contains only the following instructions in order:
 
 ```text
+SetComputeUnitLimit(stored cu_limit)   // required when nonzero, omitted when zero
+SetComputeUnitPrice(cranker price)     // optional
 ix[k]     = Hydra.Trigger
 ix[k+1]   = scheduled instruction 1
 ix[k+2]   = scheduled instruction 2
@@ -36,7 +37,7 @@ Key constraints:
 
 - scheduled instructions run top-level, not via CPI
 - scheduled instructions cannot require signer metas
-- the scheduled instructions must be contiguous and in order, right after `Trigger`
+- the scheduled instructions must be contiguous, in order, and fill the entire transaction after `Trigger`
 - a crank holds at most `MAX_INSTRUCTIONS` (16) scheduled instructions
 - `Trigger` is top-level only
 

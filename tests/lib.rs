@@ -866,6 +866,14 @@ mod tests {
         assert!(header.rent_min() > 0, "rent_min should be cached");
     }
 
+    fn compute_budget_ix(tag: u8, bytes: &[u8]) -> Instruction {
+        Instruction {
+            program_id: solana_sdk_ids::compute_budget::ID,
+            accounts: vec![],
+            data: [core::slice::from_ref(&tag), bytes].concat(),
+        }
+    }
+
     #[test]
     fn trigger_happy_path_pays_reward_and_advances() {
         let mollusk = mollusk_with_hydra();
@@ -931,6 +939,26 @@ mod tests {
             if *k == crank_pda {
                 a.lamports += 1_000_000; // 0.001 SOL headroom
             }
+        }
+
+        let price = compute_budget_ix(3, &100u64.to_le_bytes());
+        assert!(mollusk
+            .process_transaction_instructions(&[price, trigger.clone(), scheduled.clone()], &funded)
+            .raw_result
+            .is_ok());
+        for tx in [
+            vec![
+                compute_budget_ix(2, &321_000u32.to_le_bytes()),
+                trigger.clone(),
+                scheduled.clone(),
+            ],
+            vec![scheduled.clone(), trigger.clone(), scheduled.clone()],
+            vec![trigger.clone(), scheduled.clone(), scheduled.clone()],
+        ] {
+            assert!(mollusk
+                .process_transaction_instructions(&tx, &funded)
+                .raw_result
+                .is_err());
         }
 
         // Now run [trigger, scheduled] as a single tx so the instructions sysvar
@@ -2021,7 +2049,7 @@ mod tests {
             100,
             10,
             priority_tip,
-            0,
+            321_000,
             &[
                 ScheduledIx {
                     program_id: memo::ID.to_bytes(),
@@ -2058,8 +2086,32 @@ mod tests {
         top_up(&mut funded, crank_pda, 1_000_000);
 
         let trigger = trigger_ix(crank_pda, cranker);
+        let limit = compute_budget_ix(2, &321_000u32.to_le_bytes());
+        let price = compute_budget_ix(3, &100u64.to_le_bytes());
+        for (mut prefix, succeeds) in [
+            (vec![], false),
+            (vec![price.clone()], false),
+            (vec![compute_budget_ix(2, &320_000u32.to_le_bytes())], false),
+            (vec![limit.clone(), memo_sibling(&[], b"extra")], false),
+            (vec![limit.clone()], true),
+        ] {
+            prefix.extend([
+                trigger.clone(),
+                memo_sibling(&[], b"alpha"),
+                memo_sibling(&[], b"beta"),
+            ]);
+            let result = mollusk.process_transaction_instructions(&prefix, &funded);
+            assert_eq!(
+                result.raw_result.is_ok(),
+                succeeds,
+                "{:?}",
+                result.raw_result
+            );
+        }
         let r = mollusk.process_transaction_instructions(
             &[
+                limit,
+                price,
                 trigger,
                 memo_sibling(&[], b"alpha"),
                 memo_sibling(&[], b"beta"),
@@ -2508,7 +2560,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_ixs_from_crank_roundtrip_triggers() {
+    fn trigger_accepts_reconstructed_schedule_and_rejects_an_appended_instruction() {
         // The cranker reconstructs siblings purely from on-chain crank bytes via
         // `scheduled_ixs_from_crank`. Feeding those reconstructed ixs back as the
         // followups must satisfy `Trigger` — proving the parse is byte-exact.
@@ -2574,5 +2626,19 @@ mod tests {
             "reconstructed siblings must satisfy Trigger: {:?}",
             r.raw_result
         );
+
+        tx_ixs.push(Instruction {
+            program_id: NOOP_ID,
+            accounts: vec![],
+            data: b"unscheduled".to_vec(),
+        });
+        let result = mollusk.process_transaction_instructions(&tx_ixs, &funded);
+        match result.program_result {
+            TransactionProgramResult::Failure(0, err) => assert_eq!(
+                u64::from(err),
+                hydra_api::HydraError::MismatchedFollowupIx as u64
+            ),
+            other => panic!("expected Trigger to reject the appended instruction, got {other:?}"),
+        }
     }
 }

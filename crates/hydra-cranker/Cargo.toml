@@ -11,6 +11,7 @@ name = "hydra-cranker"
 path = "src/main.rs"
 
 [dependencies]
+solana-sdk-ids = { workspace = true }
 hydra-api = { workspace = true, features = ["client", "ephemeral"] }
 ephemeral-rollups-sdk = { version = "0.16", features = ["instruction"] }
 solana-system-interface = { workspace = true }
