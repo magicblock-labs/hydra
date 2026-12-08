@@ -310,22 +310,10 @@ fn body(stack: &mut Stack, order: CreateOrder) -> Result<()> {
     //    delegated account), the hydra + noop programs, and the magic vault on
     //    demand from the base.
     eprintln!("[stack] starting ephemeral-validator on :{ER_RPC_PORT}");
+    let er_args = ephemeral_validator_args(&tmp)?;
     let er = spawn(
         "ephemeral-validator",
-        &[
-            "--no-tui",
-            "--reset",
-            "--lifecycle",
-            "ephemeral",
-            "--remotes",
-            &format!("http://127.0.0.1:{BASE_RPC_PORT}"),
-            "--remotes",
-            &format!("ws://127.0.0.1:{BASE_WS_PORT}"),
-            "--listen",
-            &format!("127.0.0.1:{ER_RPC_PORT}"),
-            "--storage",
-            tmp.join("er-storage").to_str().unwrap(),
-        ],
+        &er_args.iter().map(String::as_str).collect::<Vec<_>>(),
         fs::File::create(tmp.join("er.log"))?,
         &[("RUST_LOG", "warn")],
     )?;
@@ -425,6 +413,74 @@ fn body(stack: &mut Stack, order: CreateOrder) -> Result<()> {
     eprintln!("[stack] cranker undelegated itself on shutdown");
 
     Ok(())
+}
+
+/// Command line for the rollup, for whichever `ephemeral-validator` is on `PATH`.
+///
+/// Before 2.0 everything is a flag. From 2.0 the CLI only takes `--remotes` /
+/// `--listen`; storage and reset move to a TOML config (the lifecycle flag is
+/// gone, the validator is always ephemeral), so one is written into `tmp`.
+/// Both keep the default identity (`er_validator_identity`) and serve the
+/// WebSocket on `--listen` port + 1.
+fn ephemeral_validator_args(tmp: &Path) -> Result<Vec<String>> {
+    let major = ephemeral_validator_major_version()?;
+    let storage = tmp.join("er-storage");
+    let mut args: Vec<String> = Vec::new();
+    if major >= 2 {
+        let config = tmp.join("er.toml");
+        fs::write(
+            &config,
+            format!(
+                "[ledger]\nreset = true\n\n\
+                 [engine.ledger]\ndirectory = {:?}\n\n\
+                 [engine.accountsdb]\ndirectory = {:?}\n",
+                storage.display().to_string(),
+                storage.join("accountsdb").display().to_string(),
+            ),
+        )?;
+        args.push(config.display().to_string());
+    } else {
+        args.extend(
+            [
+                "--no-tui",
+                "--reset",
+                "--lifecycle",
+                "ephemeral",
+                "--storage",
+                storage.to_str().unwrap(),
+            ]
+            .map(String::from),
+        );
+    }
+    args.extend([
+        "--remotes".into(),
+        format!("http://127.0.0.1:{BASE_RPC_PORT}"),
+        "--remotes".into(),
+        format!("ws://127.0.0.1:{BASE_WS_PORT}"),
+        "--listen".into(),
+        format!("127.0.0.1:{ER_RPC_PORT}"),
+    ]);
+    eprintln!("[stack] ephemeral-validator major version {major}");
+    Ok(args)
+}
+
+/// Major version of the `ephemeral-validator` on `PATH`, from its
+/// `--version` line (`magicblock-config X.Y.Z`).
+fn ephemeral_validator_major_version() -> Result<u64> {
+    let out = Command::new("ephemeral-validator")
+        .arg("--version")
+        .output()
+        .context("run `ephemeral-validator --version`")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_whitespace()
+        .find_map(|w| {
+            w.split('.')
+                .next()?
+                .parse()
+                .ok()
+                .filter(|_| w.contains('.'))
+        })
+        .ok_or_else(|| anyhow!("unrecognised `ephemeral-validator --version` output: {text:?}"))
 }
 
 /// Block until `account` is no longer delegated on the base layer.
