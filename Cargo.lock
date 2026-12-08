@@ -1837,11 +1837,14 @@ dependencies = [
 
 [[package]]
 name = "ephemeral-rollups-pinocchio"
-version = "0.17.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a175e532d887f6ae43fd6d314ced9d9c44e714dc38692cb312403897c6b6bdce"
+checksum = "6bfced3181099e30874ea7ef9f57833ba9f8fe070fb255a9cd28bbb41a6df673"
 dependencies = [
  "bincode 2.0.1",
+ "borsh 1.8.1",
+ "const-crypto",
+ "hydra-api 0.2.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "pinocchio 0.11.2",
  "pinocchio-system 0.6.1",
  "solana-address 2.9.0",
@@ -2507,7 +2510,7 @@ dependencies = [
 name = "hydra"
 version = "0.2.2"
 dependencies = [
- "hydra-api",
+ "hydra-api 0.2.2",
  "pinocchio 0.11.2",
  "pinocchio-log",
  "pinocchio-system 0.6.1",
@@ -2529,6 +2532,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydra-api"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ef11a032e92081f7779567bc67d0d57ab47087349618e06fe4e78a2a49e65cb"
+dependencies = [
+ "pinocchio 0.11.2",
+ "solana-address 2.9.0",
+ "solana-program-error 3.0.1",
+]
+
+[[package]]
 name = "hydra-cranker"
 version = "0.2.2"
 dependencies = [
@@ -2539,7 +2553,7 @@ dependencies = [
  "env_logger",
  "ephemeral-rollups-sdk",
  "futures",
- "hydra-api",
+ "hydra-api 0.2.2",
  "log",
  "prometheus",
  "serde_json",
@@ -2569,7 +2583,7 @@ name = "hydra-ephemeral"
 version = "0.2.2"
 dependencies = [
  "ephemeral-rollups-pinocchio",
- "hydra-api",
+ "hydra-api 0.2.2",
  "pinocchio 0.11.2",
  "pinocchio-log",
  "solana-define-syscall 5.4.0",
@@ -2579,7 +2593,7 @@ dependencies = [
 name = "hydra-example-native"
 version = "0.1.0"
 dependencies = [
- "hydra-api",
+ "hydra-api 0.2.2",
  "mollusk-svm",
  "solana-account 3.4.0",
  "solana-account-info 3.1.1",
@@ -2593,7 +2607,7 @@ dependencies = [
 name = "hydra-example-pinocchio"
 version = "0.1.0"
 dependencies = [
- "hydra-api",
+ "hydra-api 0.2.2",
  "mollusk-svm",
  "pinocchio 0.11.2",
  "pinocchio-system 0.6.1",
@@ -2615,7 +2629,7 @@ name = "hydra-tests"
 version = "0.2.2"
 dependencies = [
  "ephemeral-rollups-pinocchio",
- "hydra-api",
+ "hydra-api 0.2.2",
  "mollusk-svm",
  "mollusk-svm-programs-memo",
  "solana-account 3.4.0",

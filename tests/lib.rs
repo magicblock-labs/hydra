@@ -594,7 +594,7 @@ pub fn print_cu_table() {
 
 #[cfg(test)]
 mod tests {
-    use ephemeral_rollups_pinocchio::consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
+    use ephemeral_rollups_pinocchio::consts::{MAGIC_ACCOUNT_PROGRAM_ID, MAGIC_ACCOUNT_VAULT_ID};
     use hydra_api::{
         consts::{base, ephemeral},
         instruction::CreateArgs,
@@ -611,6 +611,76 @@ mod tests {
     #[ignore]
     fn cu_table() {
         print_cu_table();
+    }
+
+    /// Ephemeral `Create` accepts the Magic Account program (`EphSystem…`, the
+    /// builder default) and, for backward compatibility, the legacy Magic
+    /// program (`Magic111…`); anything else is rejected up front. Accepted
+    /// programs fail only at the CPI, since mollusk loads neither.
+    #[test]
+    fn ephemeral_create_accepts_both_magic_programs() {
+        let eph = mollusk_with_hydra_ephemeral();
+        let sponsor = Pubkey::new_unique();
+        let (crank_pda, _bump) = Pubkey::find_program_address(&[b"crank", &SEED], &eph_id());
+        let (system_program, system_program_acct) = keyed_account_for_system_program();
+        let vault = Pubkey::new_from_array(MAGIC_ACCOUNT_VAULT_ID.to_bytes());
+        let magic_account_program = Pubkey::new_from_array(MAGIC_ACCOUNT_PROGRAM_ID.to_bytes());
+        let legacy_magic = Pubkey::from_str_const("Magic11111111111111111111111111111111111111");
+
+        let run = |magic: Pubkey| {
+            let mut ix = hydra_api::instruction::ephemeral::create(
+                sponsor,
+                crank_pda,
+                &CreateArgs {
+                    seed: SEED,
+                    authority: [0u8; 32],
+                    start_slot: 0,
+                    interval_slots: 100,
+                    remaining: 10,
+                    priority_tip: 0,
+                    cu_limit: 0,
+                    scheduled: &[ScheduledIx {
+                        program_id: memo::ID.to_bytes(),
+                        metas: &[],
+                        data: b"tick",
+                    }],
+                },
+            );
+            assert_eq!(ix.accounts[3].pubkey, magic_account_program);
+            ix.accounts[3].pubkey = magic;
+            let accounts = vec![
+                (sponsor, Account::new(PAYER_LAMPORTS, 0, &system_program)),
+                (crank_pda, Account::default()),
+                (vault, Account::default()),
+                (magic, Account::default()),
+                (system_program, system_program_acct.clone()),
+            ];
+            match eph
+                .process_transaction_instructions(&[ix], &accounts)
+                .program_result
+            {
+                TransactionProgramResult::Failure(_, err) => format!("{err:?}"),
+                // The CPI into the (unloaded) Magic Account program.
+                TransactionProgramResult::UnknownError(_, err) => format!("{err:?}"),
+                other => panic!("expected a program failure, got {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            run(Pubkey::new_unique()),
+            "InvalidAccountData",
+            "an impostor program must be rejected"
+        );
+        assert_eq!(
+            run(magic_account_program),
+            "UnsupportedProgramId",
+            "the Magic Account program must clear the account check"
+        );
+        assert_eq!(
+            run(legacy_magic),
+            "UnsupportedProgramId",
+            "the legacy Magic program must still clear the account check"
+        );
     }
 
     #[test]
@@ -1124,8 +1194,8 @@ mod tests {
         let eph = mollusk_with_hydra_ephemeral();
         let (crank_pda, _bump) = find_crank(&SEED);
         let (system_program, system_program_acct) = keyed_account_for_system_program();
-        let vault = Pubkey::new_from_array(EPHEMERAL_VAULT_ID.to_bytes());
-        let magic = Pubkey::new_from_array(MAGIC_PROGRAM_ID.to_bytes());
+        let vault = Pubkey::new_from_array(MAGIC_ACCOUNT_VAULT_ID.to_bytes());
+        let magic = Pubkey::new_from_array(MAGIC_ACCOUNT_PROGRAM_ID.to_bytes());
 
         let run = |crank_acct: Account, reporter: Pubkey, recipient: Pubkey| {
             let close = hydra_api::instruction::ephemeral::close(reporter, crank_pda, recipient);

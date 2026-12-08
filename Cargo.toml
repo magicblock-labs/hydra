@@ -28,10 +28,9 @@ repository = "https://github.com/magicblock-labs/hydra"
 pinocchio = { version = "0.11", features = ["cpi"] }
 pinocchio-system = "0.6"
 pinocchio-log = "0.5"
-# Exact pin: 0.17.1 depends on hydra-api 0.2.0, whose `ephemeral` feature
-# depended back on this crate, so `^0.17` cannot be resolved. Relax once the
-# SDK ships a release built against hydra-api 0.2.1.
-ephemeral-rollups-pinocchio = "=0.17.0"
+# 0.18+ moves ephemeral-account create/resize/close off the Magic program
+# (`Magic111…`) onto the Magic Account program (`EphSystem…`).
+ephemeral-rollups-pinocchio = "0.20"
 solana-address = { version = "2", features = ["decode", "curve25519"] }
 solana-define-syscall = "5.0"
 hydra-api = { path = "crates/hydra-api" }

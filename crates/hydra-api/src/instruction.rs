@@ -296,12 +296,25 @@ mod client {
     pub mod ephemeral {
         use super::*;
 
-        /// The Magic program id, inlined rather than imported from
+        /// The Magic Account program id (creates/resizes/closes ephemeral
+        /// accounts), inlined rather than imported from
         /// `ephemeral-rollups-pinocchio`, which depends on this crate.
-        pub const MAGIC_PROGRAM_ID: Pubkey = pubkey!("Magic11111111111111111111111111111111111111");
-        /// The ephemeral vault id (see `MAGIC_PROGRAM_ID`).
-        pub const EPHEMERAL_VAULT_ID: Pubkey =
+        pub const MAGIC_ACCOUNT_PROGRAM_ID: Pubkey =
+            pubkey!("EphSystem1111111111111111111111111111111111");
+        /// The Magic Account program's rent vault id.
+        pub const MAGIC_ACCOUNT_VAULT_ID: Pubkey =
             pubkey!("MagicVau1t999999999999999999999999999999999");
+
+        /// The legacy Magic program id. The ephemeral Hydra program still
+        /// accepts it in the `magic_program` slot for backward compatibility,
+        /// but ephemeral accounts have moved to [`MAGIC_ACCOUNT_PROGRAM_ID`].
+        #[deprecated(
+            note = "use `MAGIC_ACCOUNT_PROGRAM_ID`; `Magic111…` is only accepted for backward compatibility"
+        )]
+        pub const MAGIC_PROGRAM_ID: Pubkey = pubkey!("Magic11111111111111111111111111111111111111");
+        /// Legacy name for [`MAGIC_ACCOUNT_VAULT_ID`].
+        #[deprecated(note = "use `MAGIC_ACCOUNT_VAULT_ID` instead")]
+        pub const EPHEMERAL_VAULT_ID: Pubkey = MAGIC_ACCOUNT_VAULT_ID;
 
         /// This module's program ID.
         pub const PROGRAM_ID: Pubkey = super::EPHEMERAL_PROGRAM_ID;
@@ -324,8 +337,8 @@ mod client {
                 accounts: alloc::vec![
                     AccountMeta::new(sponsor, true),
                     AccountMeta::new(crank, false),
-                    AccountMeta::new(EPHEMERAL_VAULT_ID, false),
-                    AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+                    AccountMeta::new(MAGIC_ACCOUNT_VAULT_ID, false),
+                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false),
                 ],
                 data,
             }
@@ -353,8 +366,8 @@ mod client {
                     AccountMeta::new(authority, true),
                     AccountMeta::new(crank, false),
                     AccountMeta::new(recipient, false),
-                    AccountMeta::new(EPHEMERAL_VAULT_ID, false),
-                    AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+                    AccountMeta::new(MAGIC_ACCOUNT_VAULT_ID, false),
+                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false),
                 ],
                 data: alloc::vec![ix::CANCEL],
             }
@@ -373,8 +386,8 @@ mod client {
                     AccountMeta::new(reporter, true),
                     AccountMeta::new(crank, false),
                     AccountMeta::new(recipient, false),
-                    AccountMeta::new(EPHEMERAL_VAULT_ID, false),
-                    AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+                    AccountMeta::new(MAGIC_ACCOUNT_VAULT_ID, false),
+                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false),
                 ],
                 data: alloc::vec![ix::CLOSE],
             }
