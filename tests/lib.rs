@@ -594,13 +594,14 @@ pub fn print_cu_table() {
 
 #[cfg(test)]
 mod tests {
-    use ephemeral_rollups_pinocchio::consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
+    use ephemeral_rollups_pinocchio::consts::{MAGIC_ACCOUNT_PROGRAM_ID, MAGIC_ACCOUNT_VAULT_ID};
     use hydra_api::{
         consts::{base, ephemeral},
         instruction::CreateArgs,
         state::region_len_for,
     };
     use mollusk_svm::result::types::TransactionProgramResult;
+    use solana_instruction::error::InstructionError;
 
     use super::*;
 
@@ -611,6 +612,130 @@ mod tests {
     #[ignore]
     fn cu_table() {
         print_cu_table();
+    }
+
+    /// The ephemeral program talks to whichever MagicBlock program the caller
+    /// put in the `magic_program` slot, with that program's own instruction
+    /// encoding: the Magic Account program (`EphSystem…`, the builder default)
+    /// takes `create = 0` / `close = 2`, the legacy Magic program
+    /// (`Magic111…`, still accepted for backward compatibility) takes
+    /// `create = 12` / `close = 14`. Any other program is rejected up front.
+    ///
+    /// The no-op test program stands in at both addresses so the CPI goes
+    /// through and its exact bytes can be read back from the inner
+    /// instructions.
+    #[test]
+    fn ephemeral_cpis_match_the_selected_magic_program() {
+        let magic_account_program = Pubkey::new_from_array(MAGIC_ACCOUNT_PROGRAM_ID.to_bytes());
+        let legacy_magic = Pubkey::from_str_const("Magic11111111111111111111111111111111111111");
+        let vault = Pubkey::new_from_array(MAGIC_ACCOUNT_VAULT_ID.to_bytes());
+        let (crank_pda, _bump) = find_crank(&SEED);
+        let (system_program, system_program_acct) = keyed_account_for_system_program();
+
+        let mut eph = mollusk_with_hydra_ephemeral();
+        eph.add_program(&magic_account_program, NOOP_SO);
+        eph.add_program(&legacy_magic, NOOP_SO);
+        let program_acct = |id: &Pubkey| mollusk_svm::program::create_program_account_loader_v3(id);
+
+        // `Create` with `magic` in the slot -> (Hydra error, CPI data sent).
+        // Ephemeral `Create` derives the crank under the ephemeral program id.
+        let (eph_crank, _bump) = Pubkey::find_program_address(&[b"crank", &SEED], &eph_id());
+        let create = |magic: Pubkey| {
+            let sponsor = Pubkey::new_unique();
+            let mut ix = hydra_api::instruction::ephemeral::create(
+                sponsor,
+                eph_crank,
+                &CreateArgs {
+                    seed: SEED,
+                    authority: [0u8; 32],
+                    start_slot: 0,
+                    interval_slots: 100,
+                    remaining: 10,
+                    priority_tip: 0,
+                    cu_limit: 0,
+                    scheduled: &[ScheduledIx {
+                        program_id: memo::ID.to_bytes(),
+                        metas: &[],
+                        data: b"tick",
+                    }],
+                },
+            );
+            assert_eq!(ix.accounts[3].pubkey, magic_account_program);
+            ix.accounts[3].pubkey = magic;
+            let accounts = vec![
+                (sponsor, Account::new(PAYER_LAMPORTS, 0, &system_program)),
+                (eph_crank, Account::default()),
+                (vault, Account::default()),
+                (magic, program_acct(&magic)),
+                (system_program, system_program_acct.clone()),
+            ];
+            let res = eph.process_instruction(&ix, &accounts);
+            let cpi: Vec<Vec<u8>> = res
+                .inner_instructions
+                .iter()
+                .map(|i| i.instruction.data.clone())
+                .collect();
+            (res.raw_result, cpi)
+        };
+
+        // `Cancel` of an owned crank with `magic` in the slot.
+        let cancel = |magic: Pubkey| {
+            let authority = Pubkey::new_unique();
+            let mut ix = hydra_api::instruction::ephemeral::cancel(authority, crank_pda, authority);
+            assert_eq!(ix.accounts[4].pubkey, magic_account_program);
+            ix.accounts[4].pubkey = magic;
+            let accounts = vec![
+                (authority, Account::new(0, 0, &system_program)),
+                (crank_pda, mint_eph_crank(authority.to_bytes())),
+                (vault, Account::default()),
+                (magic, program_acct(&magic)),
+                (system_program, system_program_acct.clone()),
+            ];
+            let res = eph.process_instruction(&ix, &accounts);
+            let cpi: Vec<Vec<u8>> = res
+                .inner_instructions
+                .iter()
+                .map(|i| i.instruction.data.clone())
+                .collect();
+            (res.raw_result, cpi)
+        };
+
+        // An impostor never gets a CPI.
+        let impostor = Pubkey::new_unique();
+        let (res, cpi) = create(impostor);
+        assert_eq!(res, Err(InstructionError::InvalidAccountData));
+        assert!(cpi.is_empty(), "no CPI to an impostor");
+        let (res, cpi) = cancel(impostor);
+        assert_eq!(res, Err(InstructionError::InvalidAccountData));
+        assert!(cpi.is_empty(), "no CPI to an impostor");
+
+        // Create: one CPI with `[disc u32 LE, data_len u32 LE]`. The no-op
+        // doesn't really allocate the crank, so Hydra fails right after it;
+        // only the CPI bytes matter here.
+        let (_, new_cpi) = create(magic_account_program);
+        let (_, legacy_cpi) = create(legacy_magic);
+        assert_eq!(new_cpi.len(), 1, "one Magic Account CPI");
+        assert_eq!(legacy_cpi.len(), 1, "one legacy Magic CPI");
+        assert_eq!(new_cpi[0][..4], 0u32.to_le_bytes(), "Magic Account create");
+        assert_eq!(legacy_cpi[0][..4], 12u32.to_le_bytes(), "legacy create");
+        assert_eq!(new_cpi[0].len(), 8);
+        assert_eq!(new_cpi[0][4..], legacy_cpi[0][4..], "same data_len");
+
+        // Cancel: succeeds, with one CPI carrying just the close disc.
+        let (res, new_cpi) = cancel(magic_account_program);
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            new_cpi,
+            vec![2u32.to_le_bytes().to_vec()],
+            "Magic Account close"
+        );
+        let (res, legacy_cpi) = cancel(legacy_magic);
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            legacy_cpi,
+            vec![14u32.to_le_bytes().to_vec()],
+            "legacy close"
+        );
     }
 
     #[test]
@@ -1071,61 +1196,61 @@ mod tests {
         assert_eq!(header.next_exec_slot(), 100, "slot advanced by interval");
     }
 
+    /// A crank minted by the base program, re-owned to the ephemeral one —
+    /// same trick as `ephemeral_trigger_pays_cranker`, since ephemeral
+    /// `Create` needs the Magic program that mollusk doesn't have.
+    fn mint_eph_crank(authority: [u8; 32]) -> Account {
+        let base = mollusk_with_hydra();
+        let payer = Pubkey::new_unique();
+        let (crank_pda, _bump) = find_crank(&SEED);
+        let create = create_ix(
+            payer,
+            crank_pda,
+            SEED,
+            authority,
+            0,   // start_slot
+            100, // interval_slots
+            10,  // remaining — not exhausted
+            0,   // priority_tip — keeps `underfunded` false at the base rent floor
+            0,   // cu_limit
+            memo::ID,
+            &[],
+            b"tick",
+        );
+        let (system_program, system_program_acct) = keyed_account_for_system_program();
+        let (memo_id, memo_acct) = memo::keyed_account();
+        let accounts = vec![
+            (payer, Account::new(PAYER_LAMPORTS, 0, &system_program)),
+            (crank_pda, Account::default()),
+            (memo_id, memo_acct),
+            (system_program, system_program_acct),
+        ];
+        let after = base.process_transaction_instructions(&[create], &accounts);
+        assert!(
+            after.raw_result.is_ok(),
+            "base create failed: {:?}",
+            after.raw_result
+        );
+        let mut crank_acct = after
+            .resulting_accounts
+            .into_iter()
+            .find(|(k, _)| k == &crank_pda)
+            .map(|(_, a)| a)
+            .expect("crank after create");
+        crank_acct.owner = eph_id();
+        crank_acct
+    }
+
     #[test]
     fn ephemeral_close_gates_owned_cranks_to_their_authority() {
         const UNAUTHORIZED_AUTHORITY: u64 = 4;
         const NOT_CLOSABLE: u64 = 5;
 
-        // A crank minted by the base program, re-owned to the ephemeral one —
-        // same trick as `ephemeral_trigger_pays_cranker`, since ephemeral
-        // `Create` needs the Magic program that mollusk doesn't have.
-        let mint_eph_crank = |authority: [u8; 32]| -> Account {
-            let base = mollusk_with_hydra();
-            let payer = Pubkey::new_unique();
-            let (crank_pda, _bump) = find_crank(&SEED);
-            let create = create_ix(
-                payer,
-                crank_pda,
-                SEED,
-                authority,
-                0,   // start_slot
-                100, // interval_slots
-                10,  // remaining — not exhausted
-                0,   // priority_tip — keeps `underfunded` false at the base rent floor
-                0,   // cu_limit
-                memo::ID,
-                &[],
-                b"tick",
-            );
-            let (system_program, system_program_acct) = keyed_account_for_system_program();
-            let (memo_id, memo_acct) = memo::keyed_account();
-            let accounts = vec![
-                (payer, Account::new(PAYER_LAMPORTS, 0, &system_program)),
-                (crank_pda, Account::default()),
-                (memo_id, memo_acct),
-                (system_program, system_program_acct),
-            ];
-            let after = base.process_transaction_instructions(&[create], &accounts);
-            assert!(
-                after.raw_result.is_ok(),
-                "base create failed: {:?}",
-                after.raw_result
-            );
-            let mut crank_acct = after
-                .resulting_accounts
-                .into_iter()
-                .find(|(k, _)| k == &crank_pda)
-                .map(|(_, a)| a)
-                .expect("crank after create");
-            crank_acct.owner = eph_id();
-            crank_acct
-        };
-
         let eph = mollusk_with_hydra_ephemeral();
         let (crank_pda, _bump) = find_crank(&SEED);
         let (system_program, system_program_acct) = keyed_account_for_system_program();
-        let vault = Pubkey::new_from_array(EPHEMERAL_VAULT_ID.to_bytes());
-        let magic = Pubkey::new_from_array(MAGIC_PROGRAM_ID.to_bytes());
+        let vault = Pubkey::new_from_array(MAGIC_ACCOUNT_VAULT_ID.to_bytes());
+        let magic = Pubkey::new_from_array(MAGIC_ACCOUNT_PROGRAM_ID.to_bytes());
 
         let run = |crank_acct: Account, reporter: Pubkey, recipient: Pubkey| {
             let close = hydra_api::instruction::ephemeral::close(reporter, crank_pda, recipient);

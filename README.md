@@ -426,18 +426,18 @@ differences the ER forces:
   account, so the crank's stored `rent_min` is `0`. The crank still holds a plain
   lamport balance (funded by the sponsor) that funds the cranker rewards, exactly
   like base; the only `Trigger` floor is being able to afford the reward.
-- **Creation/teardown go through the Magic program.** The Magic program
-  materializes the ephemeral account synchronously, so `Create` allocates the
-  crank (via a Magic CPI signed by the crank PDA) and writes its header +
+- **Creation/teardown go through the Magic Account program.** The Magic Account
+  program (`EphSystem…`) materializes the ephemeral account synchronously, so
+  `Create` allocates the crank (via a Magic Account CPI signed by the crank PDA) and writes its header +
   scheduled-ix tail in one instruction. `Cancel`/`Close` first drain the crank's
   leftover lamports to a `recipient` (the same bounty/refund split as base), then
-  CPI Magic `close` to deallocate the account and refund the vault rent to the
+  CPI Magic Account `close` to deallocate the account and refund the vault rent to the
   teardown's signer.
 
 Lifecycle: `Create` → `Trigger` (+ scheduled siblings, run top-level on the ER) →
 `Cancel` (authority-gated) / `Close` (exhausted, underfunded, or stuck). On
 teardown the leftover balance refunds to `recipient` and the vault rent refunds
-to whoever signs the teardown. Because the Magic program refunds the vault rent
+to whoever signs the teardown. Because the Magic Account program refunds the vault rent
 to the teardown's signer, `Close` is only *permissionless for unowned cranks*
 (`authority == 0`): when a non-zero `authority` is set, only that authority may
 `Close` the crank (and only that authority may be the `recipient`), so the whole
@@ -449,8 +449,8 @@ layout are unchanged, so the template / verification model is identical.
 ### Instruction Reference (ephemeral)
 
 Same discriminators as the base program (`0–3`); the account shapes differ
-because creation/close go through the Magic program rather than the System
-program.
+because creation/close go through the Magic Account program rather than the
+System program.
 
 | Disc | Name      | Accounts                                                          | Data             |
 | ---: | --------- | ----------------------------------------------------------------- | ---------------- |
@@ -459,10 +459,12 @@ program.
 |    2 | `Cancel`  | `authority(w,s), crank(w), recipient(w), vault(w), magic_program` | none             |
 |    3 | `Close`   | `reporter(w,s), crank(w), recipient(w), vault(w), magic_program`  | none             |
 
-`vault` is the ephemeral rent vault and `magic_program` is MagicBlock's Magic
-program; `hydra-api` re-exports both under its `ephemeral` feature as
-`consts::magic::EPHEMERAL_VAULT_ID` / `MAGIC_PROGRAM_ID`, and the
-`client`-feature builder fills them in. `sponsor` must
+`vault` is the Magic Account rent vault (`MagicVau1t…`) and `magic_program` is
+MagicBlock's Magic Account program (`EphSystem…`). For backward compatibility
+the program also still accepts the legacy Magic program (`Magic111…`) in that
+slot and invokes its legacy instructions. With both `client` and `ephemeral` enabled,
+`hydra-api` exports `MAGIC_ACCOUNT_VAULT_ID` and `MAGIC_ACCOUNT_PROGRAM_ID` from
+`instruction::ephemeral`. Its builders use these accounts by default. `sponsor` must
 be an account delegated to the ER (it pays the rent and sets `authority_signer`).
 
 Build an ephemeral `Create` with the same `CreateArgs` as base `create`, using
