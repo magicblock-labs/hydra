@@ -307,14 +307,13 @@ mod client {
 
         /// The legacy Magic program id. The ephemeral Hydra program still
         /// accepts it in the `magic_program` slot for backward compatibility,
-        /// but ephemeral accounts have moved to [`MAGIC_ACCOUNT_PROGRAM_ID`];
-        /// prefer that in new code.
-        ///
-        /// Not `#[deprecated]` on purpose: existing clients built with
-        /// `-D warnings` must keep compiling against this release.
+        /// but ephemeral accounts have moved to [`MAGIC_ACCOUNT_PROGRAM_ID`].
+        #[deprecated(
+            note = "use `MAGIC_ACCOUNT_PROGRAM_ID`; `Magic111…` is only accepted for backward compatibility"
+        )]
         pub const MAGIC_PROGRAM_ID: Pubkey = pubkey!("Magic11111111111111111111111111111111111111");
-        /// Legacy name for [`MAGIC_ACCOUNT_VAULT_ID`] (same address); kept, and
-        /// not `#[deprecated]`, so existing clients keep compiling.
+        /// Legacy name for [`MAGIC_ACCOUNT_VAULT_ID`].
+        #[deprecated(note = "use `MAGIC_ACCOUNT_VAULT_ID` instead")]
         pub const EPHEMERAL_VAULT_ID: Pubkey = MAGIC_ACCOUNT_VAULT_ID;
 
         /// This module's program ID.
