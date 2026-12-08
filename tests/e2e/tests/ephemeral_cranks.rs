@@ -151,6 +151,9 @@ enum CreateOrder {
     /// No cranks at all: the cranker keypair is left unfunded, so it cannot pay
     /// for its own delegation, and is expected to refuse to start.
     CrankerCannotDelegate,
+    /// Create/cancel through both MagicBlock programs in every pairing, then
+    /// let the cranker close cranks created through either one.
+    MagicProgramCompat,
 }
 
 // Both tests bind the same fixed local ports and spawn validators, so they must
@@ -180,6 +183,17 @@ fn cranker_catches_cranks_created_after_start() {
 #[ignore = "spawns live validators + cranker; run with --ignored"]
 fn cranker_refuses_to_start_when_not_delegated() {
     run_scenario(CreateOrder::CrankerCannotDelegate);
+}
+
+/// The ephemeral program works with both MagicBlock programs on a real rollup:
+/// the Magic Account program (`EphSystem…`, the builders' default) and the
+/// legacy Magic program (`Magic111…`, what clients built against older
+/// `hydra-api` releases pass). Cranks created through one can be cancelled or
+/// closed through the other, and any other program is rejected.
+#[test]
+#[ignore = "spawns live validators + cranker; run with --ignored"]
+fn ephemeral_cranks_work_with_both_magic_programs() {
+    run_scenario(CreateOrder::MagicProgramCompat);
 }
 
 fn run_scenario(order: CreateOrder) {
@@ -331,6 +345,21 @@ fn body(stack: &mut Stack, order: CreateOrder) -> Result<()> {
     if order == CreateOrder::CrankerCannotDelegate {
         return assert_cranker_exits_undelegated(&cranker_bin, &cranker_kp_path, &tmp);
     }
+    if order == CreateOrder::MagicProgramCompat {
+        magic_program_compat(&er_rpc, &sponsor, &fee_payer, noop_id)?;
+        return cranker_closes_cranks_from_both_magic_programs(
+            stack,
+            &er_rpc,
+            &base_rpc,
+            &sponsor,
+            &fee_payer,
+            &cranker,
+            noop_id,
+            &cranker_bin,
+            &cranker_kp_path,
+            &tmp,
+        );
+    }
 
     // Subscribe to noop execution logs before any crank can fire so we never
     // miss an early trigger while the cranker is still bootstrapping.
@@ -356,7 +385,7 @@ fn body(stack: &mut Stack, order: CreateOrder) -> Result<()> {
             create_cranks(&sponsor, &fee_payer, noop_id)?
         }
         // Returned above, before the log watcher was even created.
-        CreateOrder::CrankerCannotDelegate => unreachable!(),
+        CreateOrder::CrankerCannotDelegate | CreateOrder::MagicProgramCompat => unreachable!(),
     };
 
     // 6. Wait until every crank has fired enough times. Each scheduled noop
@@ -755,6 +784,243 @@ fn create_crank(
     )
     .context("create crank on rollup")?;
     Ok(crank)
+}
+
+// --- Magic program compatibility --------------------------------------------
+
+/// The legacy Magic program. Older `hydra-api` builders put it in the
+/// `magic_program` slot; the ephemeral program must keep accepting it.
+const LEGACY_MAGIC_PROGRAM_ID: &str = "Magic11111111111111111111111111111111111111";
+
+/// Which MagicBlock program a `Create`/`Cancel` names in its `magic_program` slot.
+#[derive(Clone, Copy, Debug)]
+enum MagicProgram {
+    /// The Magic Account program (`EphSystem…`), the builders' default.
+    MagicAccount,
+    /// The legacy Magic program (`Magic111…`).
+    Legacy,
+}
+
+impl MagicProgram {
+    fn id(self) -> Pubkey {
+        match self {
+            MagicProgram::MagicAccount => eph::MAGIC_ACCOUNT_PROGRAM_ID,
+            MagicProgram::Legacy => Pubkey::from_str(LEGACY_MAGIC_PROGRAM_ID).unwrap(),
+        }
+    }
+}
+
+/// Seeds for the compatibility cranks, clear of `crank_seed(0..NUM_CRANKS)`.
+fn compat_seed(i: usize) -> [u8; 32] {
+    crank_seed(1_000 + i)
+}
+
+/// An ephemeral `Create` with `magic` in the `magic_program` slot (slot 3).
+#[allow(clippy::too_many_arguments)]
+fn create_ix_via(
+    sponsor: &Pubkey,
+    seed: [u8; 32],
+    noop: Pubkey,
+    authority: [u8; 32],
+    remaining: u64,
+    interval_slots: u64,
+    magic: Pubkey,
+) -> (Pubkey, Instruction) {
+    let (crank, _bump) = eph::find_crank_pda(&seed);
+    let sched = ScheduledIx {
+        program_id: noop.to_bytes(),
+        metas: &[],
+        data: &[],
+    };
+    let mut create = eph::create(
+        *sponsor,
+        crank,
+        &CreateArgs {
+            seed,
+            authority,
+            start_slot: 0,
+            interval_slots,
+            remaining,
+            priority_tip: 0,
+            cu_limit: 0,
+            scheduled: std::slice::from_ref(&sched),
+        },
+    );
+    assert_eq!(create.accounts[3].pubkey, eph::MAGIC_ACCOUNT_PROGRAM_ID);
+    create.accounts[3].pubkey = magic;
+    (crank, create)
+}
+
+/// `true` once `crank` is deallocated (missing, or an empty zero-lamport husk).
+fn crank_gone(rpc: &RpcClient, crank: &Pubkey) -> Result<bool> {
+    let acct = rpc
+        .get_account_with_commitment(crank, CommitmentConfig::confirmed())
+        .with_context(|| format!("read crank {crank}"))?
+        .value;
+    Ok(match acct {
+        None => true,
+        Some(a) => a.lamports == 0 && a.data.is_empty(),
+    })
+}
+
+/// Owned cranks, every create × cancel pairing of the two MagicBlock programs.
+/// Each round trip must leave the sponsor (authority + recipient) exactly where
+/// it started: the vault rent comes back through whichever program closed the
+/// account, and the crank's balance is drained back too. Then an impostor
+/// program in the slot must be rejected.
+fn magic_program_compat(
+    er: &RpcClient,
+    sponsor: &Keypair,
+    fee_payer: &Keypair,
+    noop: Pubkey,
+) -> Result<()> {
+    use MagicProgram::*;
+    const FUND: u64 = 1_000_000;
+    let pairs = [
+        (MagicAccount, MagicAccount),
+        (Legacy, Legacy),
+        (Legacy, MagicAccount),
+        (MagicAccount, Legacy),
+    ];
+    for (i, (create_via, cancel_via)) in pairs.into_iter().enumerate() {
+        let before = er.get_balance(&sponsor.pubkey())?;
+        // Far-future interval and no cranker running: nothing fires meanwhile.
+        let (crank, create) = create_ix_via(
+            &sponsor.pubkey(),
+            compat_seed(i),
+            noop,
+            sponsor.pubkey().to_bytes(),
+            1,
+            1_000_000,
+            create_via.id(),
+        );
+        let fund = system_instruction::transfer(&sponsor.pubkey(), &crank, FUND);
+        send(
+            er,
+            &[create, fund],
+            &fee_payer.pubkey(),
+            &[fee_payer, sponsor],
+        )
+        .with_context(|| format!("create via {create_via:?}"))?;
+
+        let acct = er
+            .get_account(&crank)
+            .with_context(|| format!("crank created via {create_via:?}"))?;
+        if acct.owner != ix::EPHEMERAL_PROGRAM_ID || acct.data.is_empty() || acct.lamports != FUND {
+            bail!(
+                "crank created via {create_via:?} looks wrong: owner {}, {} bytes, {} lamports",
+                acct.owner,
+                acct.data.len(),
+                acct.lamports
+            );
+        }
+
+        let mut cancel = eph::cancel(sponsor.pubkey(), crank, sponsor.pubkey());
+        assert_eq!(cancel.accounts[4].pubkey, eph::MAGIC_ACCOUNT_PROGRAM_ID);
+        cancel.accounts[4].pubkey = cancel_via.id();
+        send(er, &[cancel], &fee_payer.pubkey(), &[fee_payer, sponsor])
+            .with_context(|| format!("cancel via {cancel_via:?} (created via {create_via:?})"))?;
+
+        if !crank_gone(er, &crank)? {
+            bail!("crank created via {create_via:?} still exists after cancel via {cancel_via:?}");
+        }
+        let after = er.get_balance(&sponsor.pubkey())?;
+        if after != before {
+            bail!(
+                "create via {create_via:?} + cancel via {cancel_via:?}: sponsor went \
+                 {before} -> {after} lamports, expected a full refund"
+            );
+        }
+        eprintln!(
+            "[compat] create via {create_via:?} + cancel via {cancel_via:?}: ok, sponsor refunded in full"
+        );
+    }
+
+    // A real, executable program that is not a MagicBlock one: rejected before
+    // any CPI, and no account is created.
+    let (crank, create) = create_ix_via(
+        &sponsor.pubkey(),
+        compat_seed(99),
+        noop,
+        [0u8; 32],
+        1,
+        1_000_000,
+        noop,
+    );
+    match send(er, &[create], &fee_payer.pubkey(), &[fee_payer, sponsor]) {
+        Ok(_) => bail!("create with an impostor magic program succeeded"),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if !msg.contains("invalid account data") && !msg.contains("InvalidAccountData") {
+                bail!("impostor create failed for the wrong reason: {msg}");
+            }
+        }
+    }
+    if !crank_gone(er, &crank)? {
+        bail!("impostor create left a crank behind");
+    }
+    eprintln!("[compat] impostor magic program rejected");
+    Ok(())
+}
+
+/// Unowned single-shot cranks created through each MagicBlock program; the
+/// cranker must close both once they are closable (exhausted, or stale). Its
+/// `Close` goes through the Magic Account program, so the legacy-created one is
+/// closed cross-program.
+#[allow(clippy::too_many_arguments)]
+fn cranker_closes_cranks_from_both_magic_programs(
+    stack: &mut Stack,
+    er: &RpcClient,
+    base: &RpcClient,
+    sponsor: &Keypair,
+    fee_payer: &Keypair,
+    cranker: &Keypair,
+    noop: Pubkey,
+    cranker_bin: &Path,
+    cranker_kp_path: &Path,
+    tmp: &Path,
+) -> Result<()> {
+    let mut cranks = Vec::new();
+    for (i, via) in [MagicProgram::Legacy, MagicProgram::MagicAccount]
+        .into_iter()
+        .enumerate()
+    {
+        let (crank, create) = create_ix_via(
+            &sponsor.pubkey(),
+            compat_seed(10 + i),
+            noop,
+            [0u8; 32],
+            1,
+            INTERVAL_SLOTS,
+            via.id(),
+        );
+        let fund = system_instruction::transfer(&sponsor.pubkey(), &crank, CRANKER_REWARD);
+        send(
+            er,
+            &[create, fund],
+            &fee_payer.pubkey(),
+            &[fee_payer, sponsor],
+        )
+        .with_context(|| format!("create single-shot crank via {via:?}"))?;
+        assert_crank_exists(er, &crank)?;
+        cranks.push((via, crank));
+    }
+
+    spawn_cranker(stack, cranker_bin, cranker_kp_path, tmp)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for (via, crank) in &cranks {
+        while !crank_gone(er, crank)? {
+            if Instant::now() >= deadline {
+                bail!("cranker did not close the crank created via {via:?} within 60s");
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        eprintln!("[compat] cranker closed the crank created via {via:?}");
+    }
+
+    stack.stop("hydra-cranker");
+    wait_until_undelegated(base, &cranker.pubkey(), Duration::from_secs(30))?;
+    Ok(())
 }
 
 /// Distinct id encoded in each crank's scheduled noop ix data and echoed in
