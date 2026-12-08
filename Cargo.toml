@@ -52,6 +52,13 @@ solana-transaction = "3.0"
 solana-hash = "3.1.0"
 solana-system-interface = { version = "2.0", features = ["bincode"] }
 
+# `ephemeral-rollups-pinocchio` depends on `hydra-api` from crates.io. Point it
+# at this workspace's copy so there is a single `hydra-api` in the build (no
+# duplicate types) and so the SDK is compiled against the API being changed
+# here — if a change here would break SDK users, the workspace build breaks too.
+[patch.crates-io]
+hydra-api = { path = "crates/hydra-api" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
