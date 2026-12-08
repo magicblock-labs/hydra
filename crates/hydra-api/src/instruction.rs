@@ -329,6 +329,15 @@ mod client {
 
         /// Build a `Create` instruction
         pub fn create(sponsor: Pubkey, crank: Pubkey, args: &CreateArgs<'_>) -> Instruction {
+            create_with_magic_program(sponsor, crank, args, MAGIC_ACCOUNT_PROGRAM_ID)
+        }
+
+        pub(crate) fn create_with_magic_program(
+            sponsor: Pubkey,
+            crank: Pubkey,
+            args: &CreateArgs<'_>,
+            magic_program: Pubkey,
+        ) -> Instruction {
             let mut data = vec![0_u8; 1 + super::CREATE_FIXED_PREFIX_LEN + args.body_len()];
             args.write_to(&mut data);
 
@@ -338,7 +347,7 @@ mod client {
                     AccountMeta::new(sponsor, true),
                     AccountMeta::new(crank, false),
                     AccountMeta::new(MAGIC_ACCOUNT_VAULT_ID, false),
-                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false),
+                    AccountMeta::new_readonly(magic_program, false),
                 ],
                 data,
             }
@@ -360,6 +369,15 @@ mod client {
         /// Build a `Cancel` instruction. `recipient` receives the crank's drained
         /// lamport balance; the vault rent refunds to `authority`.
         pub fn cancel(authority: Pubkey, crank: Pubkey, recipient: Pubkey) -> Instruction {
+            cancel_with_magic_program(authority, crank, recipient, MAGIC_ACCOUNT_PROGRAM_ID)
+        }
+
+        pub(crate) fn cancel_with_magic_program(
+            authority: Pubkey,
+            crank: Pubkey,
+            recipient: Pubkey,
+            magic_program: Pubkey,
+        ) -> Instruction {
             Instruction {
                 program_id: PROGRAM_ID,
                 accounts: alloc::vec![
@@ -367,7 +385,7 @@ mod client {
                     AccountMeta::new(crank, false),
                     AccountMeta::new(recipient, false),
                     AccountMeta::new(MAGIC_ACCOUNT_VAULT_ID, false),
-                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false),
+                    AccountMeta::new_readonly(magic_program, false),
                 ],
                 data: alloc::vec![ix::CANCEL],
             }
@@ -380,6 +398,15 @@ mod client {
         /// closable; for an owned crank, `reporter` and `recipient` must both
         /// be its stored authority.
         pub fn close(reporter: Pubkey, crank: Pubkey, recipient: Pubkey) -> Instruction {
+            close_with_magic_program(reporter, crank, recipient, MAGIC_ACCOUNT_PROGRAM_ID)
+        }
+
+        pub(crate) fn close_with_magic_program(
+            reporter: Pubkey,
+            crank: Pubkey,
+            recipient: Pubkey,
+            magic_program: Pubkey,
+        ) -> Instruction {
             Instruction {
                 program_id: PROGRAM_ID,
                 accounts: alloc::vec![
@@ -387,9 +414,51 @@ mod client {
                     AccountMeta::new(crank, false),
                     AccountMeta::new(recipient, false),
                     AccountMeta::new(MAGIC_ACCOUNT_VAULT_ID, false),
-                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false),
+                    AccountMeta::new_readonly(magic_program, false),
                 ],
                 data: alloc::vec![ix::CLOSE],
+            }
+        }
+
+        #[test]
+        fn ephemeral_builders_preserve_the_selected_magic_program() {
+            let key = Pubkey::default();
+            let legacy = pubkey!("Magic11111111111111111111111111111111111111");
+            let args = CreateArgs {
+                seed: [0; 32],
+                authority: [0; 32],
+                start_slot: 0,
+                interval_slots: 1,
+                remaining: 1,
+                priority_tip: 0,
+                cu_limit: 0,
+                scheduled: &[],
+            };
+            for (default, selected, slot) in [
+                (
+                    create(key, key, &args),
+                    create_with_magic_program(key, key, &args, legacy),
+                    3,
+                ),
+                (
+                    cancel(key, key, key),
+                    cancel_with_magic_program(key, key, key, legacy),
+                    4,
+                ),
+                (
+                    close(key, key, key),
+                    close_with_magic_program(key, key, key, legacy),
+                    4,
+                ),
+            ] {
+                assert_eq!(
+                    default.accounts[slot],
+                    AccountMeta::new_readonly(MAGIC_ACCOUNT_PROGRAM_ID, false)
+                );
+                assert_eq!(
+                    selected.accounts[slot],
+                    AccountMeta::new_readonly(legacy, false)
+                );
             }
         }
     }

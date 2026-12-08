@@ -462,11 +462,9 @@ System program.
 `vault` is the Magic Account rent vault (`MagicVau1t…`) and `magic_program` is
 MagicBlock's Magic Account program (`EphSystem…`). For backward compatibility
 the program also still accepts the legacy Magic program (`Magic111…`) in that
-slot and CPIs it with its legacy instructions; new clients should use
-`EphSystem…`, which the builders fill in; `hydra-api` exports both under its `ephemeral` feature
-as `instruction::ephemeral::MAGIC_ACCOUNT_VAULT_ID` / `MAGIC_ACCOUNT_PROGRAM_ID`,
-and the
-`client`-feature builder fills them in. `sponsor` must
+slot and invokes its legacy instructions. With both `client` and `ephemeral` enabled,
+`hydra-api` exports `MAGIC_ACCOUNT_VAULT_ID` and `MAGIC_ACCOUNT_PROGRAM_ID` from
+`instruction::ephemeral`. Its builders use these accounts by default. `sponsor` must
 be an account delegated to the ER (it pays the rent and sets `authority_signer`).
 
 Build an ephemeral `Create` with the same `CreateArgs` as base `create`, using
