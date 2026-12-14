@@ -214,7 +214,10 @@ pub fn metrics() -> &'static Metrics {
     METRICS.get_or_init(Metrics::new)
 }
 
-const HEALTH_SLOT_STALE_AFTER: Duration = Duration::from_secs(30);
+/// `/healthz` turns 503 once the newest slot is older than this. It must
+/// outlast the slot watcher's own recovery from a half-open connection; a
+/// compile-time check in `watch.rs` holds the two apart.
+pub(crate) const HEALTH_SLOT_STALE_AFTER: Duration = Duration::from_secs(45);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HealthSnapshot {
