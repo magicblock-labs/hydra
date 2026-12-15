@@ -15,6 +15,7 @@ use anyhow::{anyhow, Result};
 use clap::Parser;
 use solana_client::rpc_client::RpcClient;
 use solana_commitment_config::CommitmentConfig;
+use solana_instruction::error::InstructionError;
 use solana_keypair::{read_keypair, read_keypair_file, Keypair};
 use solana_pubkey::Pubkey;
 use solana_rpc_client_api::client_error::{Error as ClientError, TransactionError};
@@ -204,6 +205,26 @@ fn is_invalid_fee_payer(err: &anyhow::Error) -> bool {
             .and_then(ClientError::get_transaction_error)
             .is_some_and(|te| matches!(te, TransactionError::InvalidAccountForFee))
     }) || format!("{err:#}").contains("InvalidAccountForFee")
+}
+
+/// Whether a trigger failure is an instruction rejecting an account's owner —
+/// what Hydra's `Trigger` reports when the crank it was handed no longer
+/// exists. The scheduled ix can fail the same way while the crank is alive, so
+/// this only says the crank is worth re-reading, not that it is gone.
+///
+/// Matched like [`is_invalid_fee_payer`]: structurally for preflight/send
+/// errors, as text for the `--trigger-skip-preflight` confirmation message.
+fn is_invalid_account_owner(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        e.downcast_ref::<ClientError>()
+            .and_then(ClientError::get_transaction_error)
+            .is_some_and(|te| {
+                matches!(
+                    te,
+                    TransactionError::InstructionError(_, InstructionError::InvalidAccountOwner)
+                )
+            })
+    }) || format!("{err:#}").contains("InvalidAccountOwner")
 }
 
 /// Re-establish the cranker's delegation after the rollup rejected it as fee
@@ -547,6 +568,40 @@ fn main() -> Result<()> {
                             }
                         }
                     }
+                    // A closed crank whose close we never heard about: on the
+                    // rollup a close re-owns the account to the system program,
+                    // which `programSubscribe` does not report. Re-read it and
+                    // drop it now instead of failing until it parks.
+                    if is_invalid_account_owner(&f) {
+                        match rpc.get_account_with_commitment(&entry.pubkey, rpc.commitment()) {
+                            Ok(resp) => {
+                                let account = resp.value.as_ref().map(|a| (&a.owner, &a.data[..]));
+                                if cache::evict_if_gone(&cache, entry.pubkey, &program_id, account)
+                                {
+                                    log::info!(
+                                        "slot {}: dropped {} — the crank no longer exists",
+                                        slot,
+                                        entry.pubkey
+                                    );
+                                    metrics::metrics()
+                                        .cache_events_total
+                                        .with_label_values(&["remove"])
+                                        .inc();
+                                    let len = cache.lock().expect("cache poisoned").len();
+                                    metrics::metrics().cranks_cached.set(len as i64);
+                                    failures.remove(&entry.pubkey);
+                                    last_submit.remove(&entry.pubkey);
+                                    continue;
+                                }
+                            }
+                            Err(e) => log::debug!(
+                                "slot {}: re-reading {} failed: {:#}",
+                                slot,
+                                entry.pubkey,
+                                e
+                            ),
+                        }
+                    }
                     // Anchored on the confirmed schedule, matching the staleness
                     // test above.
                     let at_slot = entry.confirmed_next_exec_slot();
@@ -662,6 +717,30 @@ mod tests {
             TransactionError::InvalidAccountForFee
         );
         assert!(is_invalid_fee_payer(&err));
+    }
+
+    #[test]
+    fn a_trigger_on_a_missing_crank_is_recognised() {
+        let structured = anyhow::Error::new(ClientError::from(ErrorKind::TransactionError(
+            TransactionError::InstructionError(0, InstructionError::InvalidAccountOwner),
+        )))
+        .context("send_transaction");
+        assert!(is_invalid_account_owner(&structured));
+
+        // The `--trigger-skip-preflight` path, as seen on the rollups.
+        let confirmed = anyhow!(
+            "tx 22rJ reverted on-chain: {:?}",
+            TransactionError::InstructionError(0, InstructionError::InvalidAccountOwner)
+        );
+        assert!(is_invalid_account_owner(&confirmed));
+
+        // A game error from the scheduled ix is not a missing crank.
+        let other = anyhow!(
+            "tx 4bQX reverted on-chain: {:?}",
+            TransactionError::InstructionError(1, InstructionError::Custom(6007))
+        );
+        assert!(!is_invalid_account_owner(&other));
+        assert!(!is_invalid_fee_payer(&confirmed));
     }
 
     #[test]

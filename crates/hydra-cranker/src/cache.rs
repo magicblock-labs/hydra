@@ -295,6 +295,32 @@ pub fn apply_update(cache: &Cache, pubkey: Pubkey, lamports: u64, data: &[u8]) -
     }
 }
 
+/// Drop `pubkey` from the cache if its account, as just re-read from the chain
+/// (`account` = `(owner, data)`, `None` when it does not exist), is no longer
+/// a live crank of `program_id`. Returns whether the entry was removed.
+///
+/// Needed because a close is not always announced: on the ephemeral rollup,
+/// closing a crank resets its owner to the system program, and
+/// `programSubscribe(program_id)` only notifies subscribers of an account's
+/// *new* owner. Without this the cranker keeps a closed crank cached and fires
+/// it until it parks.
+pub fn evict_if_gone(
+    cache: &Cache,
+    pubkey: Pubkey,
+    program_id: &Pubkey,
+    account: Option<(&Pubkey, &[u8])>,
+) -> bool {
+    let gone = match account {
+        None => true,
+        Some((owner, data)) => owner != program_id || data.is_empty(),
+    };
+    gone && cache
+        .lock()
+        .expect("cache poisoned")
+        .remove(&pubkey)
+        .is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use hydra_api::{consts::REMAINING_INFINITE, META_FLAG_WRITABLE};
@@ -558,5 +584,33 @@ mod tests {
         raw.push(0); // flag, then the 32-byte pubkey is missing
         let entry = CrankEntry::from_raw(Pubkey::new_unique(), 1, &raw).unwrap();
         assert!(!entry.references_account(&Pubkey::new_unique()));
+    }
+
+    #[test]
+    fn a_closed_crank_is_evicted_but_a_live_one_is_kept() {
+        let program = Pubkey::new_unique();
+        let system = Pubkey::default();
+        let live = [0u8; CRANK_HEADER_SIZE];
+
+        // Account gone, re-owned to the system program (an ephemeral close), or
+        // emptied: each is a closed crank and must leave the cache.
+        for account in [None, Some((&system, &live[..])), Some((&program, &[][..]))] {
+            let cache = new_cache();
+            let pk = seed(&cache, entry(100, 5, 1));
+            assert!(evict_if_gone(&cache, pk, &program, account));
+            assert!(!cache.lock().unwrap().contains_key(&pk));
+        }
+
+        // Still owned by the program with data: the failure came from
+        // somewhere else (e.g. the scheduled ix), so the crank stays.
+        let cache = new_cache();
+        let pk = seed(&cache, entry(100, 5, 1));
+        assert!(!evict_if_gone(
+            &cache,
+            pk,
+            &program,
+            Some((&program, &live[..]))
+        ));
+        assert!(cache.lock().unwrap().contains_key(&pk));
     }
 }
