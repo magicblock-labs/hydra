@@ -1837,11 +1837,14 @@ dependencies = [
 
 [[package]]
 name = "ephemeral-rollups-pinocchio"
-version = "0.17.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a175e532d887f6ae43fd6d314ced9d9c44e714dc38692cb312403897c6b6bdce"
+checksum = "6bfced3181099e30874ea7ef9f57833ba9f8fe070fb255a9cd28bbb41a6df673"
 dependencies = [
  "bincode 2.0.1",
+ "borsh 1.8.1",
+ "const-crypto",
+ "hydra-api",
  "pinocchio 0.11.2",
  "pinocchio-system 0.6.1",
  "solana-address 2.9.0",
@@ -3339,6 +3342,7 @@ dependencies = [
  "solana-sysvar-id 3.1.0",
  "solana-transaction-context 4.0.0-beta.7",
  "solana-transaction-error 3.4.0",
+ "solana-transaction-status-client-types 4.0.0-beta.7",
 ]
 
 [[package]]
@@ -3370,10 +3374,12 @@ checksum = "29cb13af9a3aa05994d2bc327210177654c7ce3eb815791687dc24a339a05bd6"
 dependencies = [
  "solana-account 3.4.0",
  "solana-instruction 3.5.1",
+ "solana-message 3.1.0",
  "solana-program-error 3.0.1",
  "solana-pubkey 4.4.0",
  "solana-rent 3.1.0",
  "solana-transaction-error 3.4.0",
+ "solana-transaction-status-client-types 4.0.0-beta.7",
 ]
 
 [[package]]

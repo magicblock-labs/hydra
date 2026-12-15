@@ -16,7 +16,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  SOLANA_VERSION: v4.0.1
+  SOLANA_VERSION: v4.2.1
   ANCHOR_VERSION: 1.0.2
 
 jobs:

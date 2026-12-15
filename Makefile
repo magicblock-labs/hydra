@@ -29,7 +29,7 @@ E2E_MANIFEST       := tests/e2e/Cargo.toml
 HYDRA_FEATURES := logging,cu-trace
 EPHEMERAL_FEATURES := logging
 
-EPHEMERAL_VALIDATOR_VERSION ?= 0.13.20
+EPHEMERAL_VALIDATOR_VERSION ?= 2.0.3
 
 CLIPPY := --all-targets -- -D warnings
 

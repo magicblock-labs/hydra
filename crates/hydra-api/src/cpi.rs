@@ -207,7 +207,12 @@ pub mod ephemeral {
             args: &CreateArgs<'_>,
             signer_seeds: &[&[&[u8]]],
         ) -> Result<(), ProgramError> {
-            let ix = builder::create(*sponsor.key, *crank.key, args);
+            let ix = builder::create_with_magic_program(
+                *sponsor.key,
+                *crank.key,
+                args,
+                *magic_program.key,
+            );
             invoke_signed(
                 &ix,
                 &[
@@ -232,7 +237,12 @@ pub mod ephemeral {
             magic_program: &AccountInfo<'a>,
             signer_seeds: &[&[&[u8]]],
         ) -> Result<(), ProgramError> {
-            let ix = builder::cancel(*authority.key, *crank.key, *recipient.key);
+            let ix = builder::cancel_with_magic_program(
+                *authority.key,
+                *crank.key,
+                *recipient.key,
+                *magic_program.key,
+            );
             invoke_signed(
                 &ix,
                 &[
@@ -257,7 +267,12 @@ pub mod ephemeral {
             magic_program: &AccountInfo<'a>,
             signer_seeds: &[&[&[u8]]],
         ) -> Result<(), ProgramError> {
-            let ix = builder::close(*reporter.key, *crank.key, *recipient.key);
+            let ix = builder::close_with_magic_program(
+                *reporter.key,
+                *crank.key,
+                *recipient.key,
+                *magic_program.key,
+            );
             invoke_signed(
                 &ix,
                 &[
