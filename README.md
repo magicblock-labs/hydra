@@ -337,7 +337,7 @@ scrape 1.
 
 `/healthz` returns `200` while the slot stream is fresh and no eligible crank is
 parked after repeated failures. It returns `503` before the first slot, when the
-last slot sweep is older than 30 seconds, when eligible cranks are parked, or
+last slot sweep is older than 45 seconds, when eligible cranks are parked, or
 when triggerable cranks were not attempted on the latest sweep.
 
 | Metric                     | Type      | Labels                                                            | Meaning                                                                      |

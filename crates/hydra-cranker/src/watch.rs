@@ -9,7 +9,8 @@
 //! * **slot watcher** — subscribes to `slotSubscribe` and forwards the current
 //!   slot number into an `mpsc::Sender<(u64, Instant)>` that the main thread reads.
 //!
-//! Both threads auto-reconnect on disconnect with a fixed 5 s backoff.
+//! Both threads auto-reconnect on disconnect (the slot watcher quickly after
+//! a session that was healthy, 5 s otherwise).
 //! On reconnect the cache is re-bootstrapped via `getProgramAccounts` so
 //! we don't silently drift. The slot watcher additionally treats a degraded
 //! stream as a disconnect: slots flow constantly on a healthy cluster, so a
@@ -198,19 +199,42 @@ pub fn spawn_slot_watcher(
             // Short timeout: the lag check runs inline in the watch loop, and
             // a slow HTTP endpoint must never hold up slot tick forwarding.
             let rpc = RpcClient::new_with_timeout(rpc_url.clone(), LAG_CHECK_RPC_TIMEOUT);
+            let started = Instant::now();
             if let Err(e) = run_slot_watch(&ws_url, &rpc, &shutdown, &tick) {
-                log::warn!("slotSubscribe loop ended: {:#}; reconnecting in 5s", e);
-                thread::sleep(Duration::from_secs(5));
+                let backoff = reconnect_backoff(started.elapsed());
+                log::warn!("slotSubscribe loop ended: {e:#}; reconnecting in {backoff:?}");
+                thread::sleep(backoff);
             }
         }
     })
 }
 
 /// A healthy cluster emits a slot roughly every 400 ms (~50 ms on an ephemeral
-/// rollup). If the subscription stays silent this long, the connection died
-/// without a close frame and the channel will never report `Disconnected`; bail
-/// so the reconnect loop can rebuild it.
-const SLOT_SILENCE_LIMIT: Duration = Duration::from_secs(30);
+/// rollup), so 8 s of silence is ~20 missed base-layer slots: the connection
+/// died without a close frame and the channel will never report
+/// `Disconnected`; bail so the reconnect loop can rebuild it.
+const SLOT_SILENCE_LIMIT: Duration = Duration::from_secs(8);
+
+/// How often the watch loop wakes up when no slot arrives, and so how late
+/// past [`SLOT_SILENCE_LIMIT`] the silence can be noticed.
+const SLOT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// A session that lived this long was a working connection that the provider
+/// or the network dropped: reconnect after [`RECONNECT_BACKOFF_FAST`]. A
+/// session that died sooner (connect refused, socket closed right away) waits
+/// [`RECONNECT_BACKOFF_SLOW`], so a failing endpoint is retried at most every
+/// few seconds and never in a hot loop.
+const HEALTHY_SESSION: Duration = Duration::from_secs(60);
+const RECONNECT_BACKOFF_FAST: Duration = Duration::from_secs(1);
+const RECONNECT_BACKOFF_SLOW: Duration = Duration::from_secs(5);
+
+fn reconnect_backoff(session: Duration) -> Duration {
+    if session >= HEALTHY_SESSION {
+        RECONNECT_BACKOFF_FAST
+    } else {
+        RECONNECT_BACKOFF_SLOW
+    }
+}
 
 /// A degraded connection can also keep delivering *stale* slots at a trickle,
 /// which resets the silence timer while the stream falls ever further behind
@@ -221,6 +245,19 @@ const SLOT_SILENCE_LIMIT: Duration = Duration::from_secs(30);
 const LAG_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_SLOT_LAG: u64 = 150;
 const LAG_CHECK_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The slot watcher must heal a half-open connection before `/healthz`
+/// reports the slot stream stale, or every self-healed stall pages someone.
+/// Worst case to notice and rebuild: the silence limit, one poll interval, a
+/// lag check that blocks the loop for its full timeout, then a failed
+/// reconnect and a second attempt, each followed by the slow backoff.
+const _: () = assert!(
+    SLOT_SILENCE_LIMIT.as_millis()
+        + SLOT_POLL_INTERVAL.as_millis()
+        + LAG_CHECK_RPC_TIMEOUT.as_millis()
+        + 2 * RECONNECT_BACKOFF_SLOW.as_millis()
+        < metrics::HEALTH_SLOT_STALE_AFTER.as_millis()
+);
 
 fn run_slot_watch(
     ws_url: &str,
@@ -237,7 +274,7 @@ fn run_slot_watch(
         if shutdown.load(Ordering::Relaxed) {
             break Ok(());
         }
-        match rx.recv_timeout(Duration::from_secs(10)) {
+        match rx.recv_timeout(SLOT_POLL_INTERVAL) {
             Ok(info) => {
                 let observed_at = Instant::now();
                 last_slot_at = observed_at;
@@ -286,5 +323,28 @@ fn run_slot_watch(
                 last_lag_check = Instant::now();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_healthy_session_reconnects_fast() {
+        assert_eq!(reconnect_backoff(HEALTHY_SESSION), RECONNECT_BACKOFF_FAST);
+        assert_eq!(
+            reconnect_backoff(Duration::from_secs(300)),
+            RECONNECT_BACKOFF_FAST
+        );
+    }
+
+    #[test]
+    fn short_lived_session_backs_off() {
+        assert_eq!(reconnect_backoff(Duration::ZERO), RECONNECT_BACKOFF_SLOW);
+        assert_eq!(
+            reconnect_backoff(HEALTHY_SESSION - Duration::from_millis(1)),
+            RECONNECT_BACKOFF_SLOW
+        );
     }
 }
